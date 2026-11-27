@@ -1,5 +1,6 @@
 // 3D room: a pink desk with a retro CRT. Click the screen to boot Surbhi OS.
 import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
 const canvas = document.getElementById('scene');
 const roomUI = document.getElementById('room-ui');
@@ -27,10 +28,27 @@ scene.background = BG;
 scene.fog = new THREE.Fog(BG, 9, 22);
 
 const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 100);
-const HOME_POS = new THREE.Vector3(0, 1.75, 5.6);
-const HOME_LOOK = new THREE.Vector3(0, 0.85, 0);
-camera.position.copy(HOME_POS);
+// Zoomed-out view of the whole desk; the intro flies in from even further away.
+const HOME_POS = new THREE.Vector3(3.2, 3.0, 7.4);
+const HOME_LOOK = new THREE.Vector3(0, 0.7, 0);
+const INTRO_POS = new THREE.Vector3(7, 7, 16);
+camera.position.copy(INTRO_POS);
 camera.lookAt(HOME_LOOK);
+
+// Drag to rotate around the desk, scroll/pinch to zoom.
+const controls = new OrbitControls(camera, canvas);
+controls.target.copy(HOME_LOOK);
+controls.enableDamping = true;
+controls.dampingFactor = 0.08;
+controls.enablePan = false;
+controls.minDistance = 2.6;
+controls.maxDistance = 13;
+controls.minPolarAngle = 0.25;               // not straight down
+controls.maxPolarAngle = Math.PI / 2 - 0.08; // stay above the floor
+controls.minAzimuthAngle = -Math.PI / 2.4;   // don't swing behind the wall
+controls.maxAzimuthAngle = Math.PI / 2.4;
+controls.rotateSpeed = 0.6;
+controls.enabled = false;
 
 // ---------- lights ----------
 scene.add(new THREE.HemisphereLight('#ffd6ec', '#3a1840', 0.9));
@@ -263,11 +281,21 @@ function tween(toPos, toLook, ms, done) {
   };
 }
 
+function enableOrbit() {
+  controls.target.copy(look);
+  controls.enabled = true;
+  controls.update();
+  idle = true;
+  roomUI.classList.remove('gone');
+}
+
 function powerOn() {
   if (!idle) return;
   idle = false;
+  controls.enabled = false;
+  look.copy(controls.target);
   roomUI.classList.add('gone');
-  tween(screenCameraPos(), new THREE.Vector3(0, SCREEN_Y, SCREEN_Z), 1600, () => {
+  tween(screenCameraPos(), new THREE.Vector3(0, SCREEN_Y, SCREEN_Z), 1700, () => {
     document.dispatchEvent(new CustomEvent('boot-desktop'));
   });
 }
@@ -275,11 +303,9 @@ function powerOn() {
 document.addEventListener('back-to-room', () => {
   camera.position.copy(screenCameraPos());
   look.set(0, SCREEN_Y, SCREEN_Z);
+  camera.lookAt(look);
   canvas.style.visibility = 'visible';
-  tween(HOME_POS.clone(), HOME_LOOK.clone(), 1500, () => {
-    idle = true;
-    roomUI.classList.remove('gone');
-  });
+  tween(HOME_POS.clone(), HOME_LOOK.clone(), 1600, enableOrbit);
 });
 document.addEventListener('desktop-shown', () => { canvas.style.visibility = 'hidden'; });
 
@@ -293,8 +319,12 @@ canvas.addEventListener('pointermove', (e) => {
   raycaster.setFromCamera(pointer, camera);
   canvas.style.cursor = raycaster.intersectObject(screen).length ? 'pointer' : 'default';
 });
+// Only a click (not the end of a rotate-drag) on the screen powers on.
+let downAt = null;
+canvas.addEventListener('pointerdown', (e) => { downAt = [e.clientX, e.clientY]; });
 canvas.addEventListener('click', (e) => {
   if (!idle) return;
+  if (downAt && Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) > 6) return;
   const p = new THREE.Vector2((e.clientX / window.innerWidth) * 2 - 1, -(e.clientY / window.innerHeight) * 2 + 1);
   raycaster.setFromCamera(p, camera);
   if (raycaster.intersectObject(screen).length) powerOn();
@@ -303,13 +333,17 @@ canvas.addEventListener('click', (e) => {
 function onResize() {
   camera.aspect = window.innerWidth / window.innerHeight;
   // pull back on narrow (phone) screens so the whole desk fits
-  HOME_POS.z = camera.aspect < 1 ? 5.6 / Math.max(camera.aspect, 0.45) * 0.75 : 5.6;
+  const pull = camera.aspect < 1 ? Math.min(1.9, 0.85 / Math.max(camera.aspect, 0.45)) : 1;
+  HOME_POS.set(3.2, 3.0, 7.4).sub(HOME_LOOK).multiplyScalar(pull).add(HOME_LOOK);
+  controls.maxDistance = 13 * pull;
   camera.updateProjectionMatrix();
   renderer.setSize(window.innerWidth, window.innerHeight);
-  if (idle && !anim) { camera.position.copy(HOME_POS); camera.lookAt(look); }
 }
 window.addEventListener('resize', onResize);
 onResize();
+
+// Intro: fly in from far away to the zoomed-out desk view, then hand over to orbit controls.
+tween(HOME_POS.clone(), HOME_LOOK.clone(), 2200, enableOrbit);
 
 // ---------- loop ----------
 const clock = new THREE.Clock();
@@ -326,11 +360,6 @@ renderer.setAnimationLoop((now) => {
   glow.intensity = 2.0 + Math.sin(t * 3) * 0.15;
 
   if (anim) anim(now);
-  else if (idle) {
-    // gentle parallax toward the pointer
-    const target = HOME_POS.clone().add(new THREE.Vector3(pointer.x * 0.6, pointer.y * 0.3, 0));
-    camera.position.lerp(target, 0.04);
-    camera.lookAt(look);
-  }
+  else if (controls.enabled) controls.update();
   if (canvas.style.visibility !== 'hidden') renderer.render(scene, camera);
 });
